@@ -31,6 +31,8 @@ use File::Basename     qw{dirname};
 use Test::MockModule   qw{strict};
 use File::Slurper      ();
 use IO::Compress::Gzip ();
+use PPI                ();
+use Scalar::Util       ();
 
 use FindBin::libs;
 
@@ -80,8 +82,13 @@ sub dist_file {
 
 sub found {
     my ( $root, $file, $critic ) = @_;
+    return descriptions( ( $critic // critic() )->critique("$root/$file") );
+}
+
+sub descriptions {
+    my (@violations) = @_;
     my @descriptions;
-    foreach my $violation ( ( $critic // critic() )->critique("$root/$file") ) {
+    foreach my $violation (@violations) {
         push @descriptions, $violation->description();
     }
     return \@descriptions;
@@ -446,6 +453,42 @@ subtest 'the distribution is read once' => sub {
     is_deeply( found( $fresh, 'lib/Foo.pm' ), [ sub_unused('Foo::bar') ], 'while another distribution gets its own' );
 };
 
+subtest 'a document that the refresh read is not walked again' => sub {
+    my $root = dist(
+        'lib/Baz.pm' => "package Baz;\nsub used { 1 }\nsub unused { 1 }\n1;\n",
+        'bin/tool'   => "#!/usr/bin/env perl\nBaz::used();\n",
+    );
+    my $path = "$root/lib/Baz.pm";
+
+    # What an editor holds, which is not what is on disk.
+    my $source = "package Baz;\nsub used { 1 }\nsub unused { 1 }\n\nsub fresh { 1 }\n1;\n";
+    my $ppi    = PPI::Document->new( \$source );
+
+    local %Perl::Critic::Policy::ProhibitUnusedDefinitions::INDEX_FOR;
+    local %Perl::Critic::Distribution::FOR;
+    my $walks = 0;
+    my $walk  = Perl::Critic::Policy::ProhibitUnusedDefinitions->can('_walk_document');
+    my $mock  = Test::MockModule->new('Perl::Critic::Policy::ProhibitUnusedDefinitions');
+    $mock->redefine( _walk_document => sub { $walks++ if Scalar::Util::refaddr( $_[0] ) == Scalar::Util::refaddr($ppi); return $walk->(@_) } );
+
+    Perl::Critic::Distribution->use_document( $path, $ppi );
+    my $doc   = Perl::Critic::Document->new( -source => $ppi, '-filename-override' => $path );
+    my $found = descriptions( critic()->critique($doc) );
+    Perl::Critic::Distribution->use_document( $path, undef );
+
+    is_deeply( [ sort @$found ], [ sub_unused('Baz::fresh'), sub_unused('Baz::unused') ], 'what is unused in the document, where the document has it' );
+    is( $walks, 1, 'which the collector walked, and violates did not walk again' );
+
+    $walks                                                      = 0;
+    %Perl::Critic::Policy::ProhibitUnusedDefinitions::INDEX_FOR = ();
+    %Perl::Critic::Distribution::FOR                            = ();
+    Perl::Critic::Distribution->use_document( $path, PPI::Document->new( \$source ) );
+    $found = descriptions( critic()->critique($doc) );
+    Perl::Critic::Distribution->use_document( $path, undef );
+    is_deeply( [ sort @$found ], [ sub_unused('Baz::fresh'), sub_unused('Baz::unused') ], 'a document that is not the one that the refresh read finds the same' );
+    is( $walks, 1, 'by its own walk' );
+};
+
 # --- The index on disk ---------------------------------------------------
 # A new process is an empty %INDEX_FOR, and an empty %FOR in
 # Perl::Critic::Distribution, so emptying both is how these start a new run.
@@ -530,13 +573,19 @@ subtest 'uses are resolved again only when they can mean something new' => sub {
     ( $found, $parsed, $resolved ) = new_run( $root, 'lib/Foo.pm', $profile );
     ok( $resolved > 0 && $resolved < $all, "a changed body resolves its own uses and no others ($resolved of $all)" );
 
+    # No use looked in package Bar, so a definition there changes no answer.
+    dist_file( $root, 'lib/Bar.pm', "package Bar;\nsub thing { 1 }\n1;\n" );
+    ( $found, $parsed, $resolved ) = new_run( $root, 'lib/Foo.pm', $profile );
+    is( $resolved, 0, 'a new definition in a package that no use looked in resolves no use again' );
+
     # helper() in lib/Foo.pm meant nothing, because nothing defined Foo::helper.
     # Now a new file does, and the untouched call means it.
     make_path("$root/lib/Foo");
     dist_file( $root, 'lib/Foo/More.pm', "package Foo;\nsub helper { 1 }\n1;\n" );
     ( $found, $parsed, $resolved ) = new_run( $root, 'lib/Foo/More.pm', $profile );
     is_deeply( $parsed, [qw{lib/Foo/More.pm}], 'a new definition reads only its own file' );
-    is_deeply( $found,  [],                    'but an unchanged call that now means it counts' );
+    ok( $resolved > 0 && $resolved < $all, "and resolves again only the files that looked in its package ($resolved of $all)" );
+    is_deeply( $found, [], 'so an unchanged call that now means it counts' );
 };
 
 subtest 'a cache that cannot be used is rebuilt, not trusted' => sub {
