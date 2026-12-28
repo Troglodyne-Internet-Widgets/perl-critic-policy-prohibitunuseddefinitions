@@ -48,7 +48,7 @@ call is a sub only the tests need.
 =item C<our> variables and C<use constant> constants
 
 must be used at least once anywhere in F<bin/>, F<lib/>, F<t/> or F<xt/>.
-A global the test suite sets to change the code's behaviour is doing its job.
+A global the test suite sets to change the code's behavior is doing its job.
 
 =back
 
@@ -283,25 +283,9 @@ C<allow_subs> and C<allow_globals>, the names that are never reported, added
 to the built-in lists.  C<cache> and C<cache_dir>, which control
 L</THE INDEX ON DISK>.
 
-=head3 initialize_if_enabled
+Returns a list of HashRef, one for each parameter.
 
-Folds the built-in exemptions back into whatever was configured, so a user's
-list adds to the defaults instead of replacing them.  Registers what this
-policy collects from each file with L<Perl::Critic::Distribution>, so that it
-is collected in the same parse as what any other enabled policy needs.
-
-=head3 default_severity
-
-SEVERITY_LOW
-
-=head3 default_themes
-
-maintenance
-
-=head3 applies_to
-
-PPI::Statement::Sub, PPI::Statement::Variable and PPI::Statement::Include --
-the three ways to define a sub, a global or a constant.
+    my @parameters = $policy->supported_parameters();
 
 =cut
 
@@ -323,6 +307,19 @@ sub supported_parameters {
     );
 }
 
+=head3 initialize_if_enabled
+
+Folds the built-in exemptions back into whatever was configured, so a user's
+list adds to the defaults instead of replacing them.  Registers what this
+policy collects from each file with L<Perl::Critic::Distribution>, so that it
+is collected in the same parse as what any other enabled policy needs.
+
+Returns Bool, what L<Perl::Critic::Policy> returns: true to keep the policy.
+
+    my $enabled = $policy->initialize_if_enabled($config);
+
+=cut
+
 sub initialize_if_enabled {
     my ( $self, $config ) = @_;
 
@@ -342,15 +339,53 @@ sub initialize_if_enabled {
     return $self->SUPER::initialize_if_enabled($config);
 }
 
+=head3 default_severity
+
+Low: a definition that nothing uses costs a reader, and breaks nothing.
+
+Returns Int, the severity.
+
+    my $severity = $policy->default_severity();
+
+=cut
+
 sub default_severity { return $SEVERITY_LOW }
-sub default_themes   { return qw(maintenance) }
-sub applies_to       { return qw(PPI::Statement::Sub PPI::Statement::Variable PPI::Statement::Include) }
+
+=head3 default_themes
+
+C<maintenance>.
+
+Returns a list of Str, the themes.
+
+    my @themes = $policy->default_themes();
+
+=cut
+
+sub default_themes { return qw(maintenance) }
+
+=head3 applies_to
+
+PPI::Statement::Sub, PPI::Statement::Variable and PPI::Statement::Include,
+the three ways to define a sub, a global or a constant.
+
+Returns a list of Str, the classes of PPI element that L</violates> gets.
+
+    my @classes = $policy->applies_to();
+
+=cut
+
+sub applies_to { return qw(PPI::Statement::Sub PPI::Statement::Variable PPI::Statement::Include) }
 
 =head3 violates
 
-Standard L<Perl::Critic::Policy> interface.  Returns one violation for each
-sub, global or constant the statement defines that nothing in the distribution
-uses, builds the distribution's index the first time it is needed.
+One violation for each sub, global or constant that the statement defines and
+that nothing in the distribution uses.  Builds the index of the distribution
+the first time that it is needed.
+
+Returns a list of Perl::Critic::Violation objects, which is empty when the
+statement defines nothing unused.
+
+    my @violations = $policy->violates( $elem, $doc );
 
 =cut
 
