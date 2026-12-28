@@ -14,7 +14,6 @@ no autovivification;
 
 use Readonly;
 
-use Cwd          ();
 use Digest::SHA  ();
 use List::Util   ();
 use PPI          ();
@@ -388,7 +387,7 @@ sub _definitions_in {
 
         # What the collector found in this very document, which the refresh
         # already walked, by where each statement starts.
-        my $walk = _collected_from( $dist, $doc );
+        my $walk = $dist->collected_from( __PACKAGE__, $doc );
         if ($walk) {
             my %by_location;
             foreach my $def ( @{ $walk->{defs} } ) {
@@ -411,16 +410,6 @@ sub _definitions_in {
     # handed to the next document while we still think we know what is in it.
     $self->{_last} = { doc => $doc, definitions => $definitions };
     return $definitions;
-}
-
-# The entry of the collector for the file of a document, when the collector
-# read that same document, as when an editor hands it to use_document.
-sub _collected_from {
-    my ( $dist, $doc ) = @_;
-    my $given = Perl::Critic::Distribution->document_of( $doc->filename() ) or return;
-    return if Scalar::Util::refaddr($given) != Scalar::Util::refaddr( $doc->ppi_document() );
-    my $path = Cwd::abs_path( $doc->filename() ) // return;
-    return $dist->collected(__PACKAGE__)->{$path};
 }
 
 # What a statement defines, as pairs of a kind and a key.
