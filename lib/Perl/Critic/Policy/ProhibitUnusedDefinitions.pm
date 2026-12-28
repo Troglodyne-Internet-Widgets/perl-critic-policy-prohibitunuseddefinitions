@@ -15,6 +15,7 @@ no autovivification;
 use Readonly;
 
 use Digest::SHA  ();
+use List::Util   ();
 use PPI          ();
 use Scalar::Util ();
 
@@ -171,12 +172,19 @@ L<Perl::Critic::Distribution>, whose documentation says how.  A new process
 parses only the files that changed.  A new version of this policy, or an edit
 to it, parses every file again.
 
-Each file's uses are kept resolved, too, with a digest of every definition in
-the distribution when they were resolved.  An unqualified call means a sub in
-its own package only if some file defines one, so what a use means can change
-when another file changes.  While the definitions stay the same, an unchanged
-file keeps its resolved uses, and only the changed files are resolved.  When a
-definition is added, removed or renamed, every file is resolved again.
+Each file's uses are kept resolved, too.  An unqualified call means a sub in its
+own package only if some file defines one, so what a use means can change when
+another file changes.  So a file's resolved uses are kept with a digest of the
+definitions of each package that its unqualified uses looked in.  An unchanged
+file keeps its resolved uses while each of those packages has the same
+definitions.  When a definition in a package is added, removed or renamed, only
+the files that looked in that package are resolved again.
+
+An editor can give the document that it holds to
+L<Perl::Critic::Distribution/use_document>.  Then the collector of this policy
+walks that document, and C<violates> uses what the collector found, by the line
+and column of each statement.  If the document of a check is another one,
+C<violates> walks that document itself.
 
 =head2 CAVEATS
 
@@ -265,7 +273,7 @@ Readonly::Scalar my $INTERPOLATED_CODE_RX => qr{ $CODE_OPEN_RX $CODE_BODY_RX \} 
 our %INDEX_FOR;
 
 # Change it when what _parse returns, or what the stash holds, changes shape.
-Readonly::Scalar my $DATA_FORMAT => 4;
+Readonly::Scalar my $DATA_FORMAT => 5;
 
 =head2 METHODS
 
@@ -349,8 +357,8 @@ uses, builds the distribution's index the first time it is needed.
 sub violates {
     my ( $self, $elem, $doc ) = @_;
 
-    my $definitions = $self->_definitions_in($doc)                            or return;
-    my $defined     = $definitions->{by_elem}{ Scalar::Util::refaddr($elem) } or return;
+    my $definitions = $self->_definitions_in($doc)       or return;
+    my $defined     = _defined_by( $definitions, $elem ) or return;
 
     my $index = $INDEX_FOR{ $definitions->{root} } //= _build_index( $definitions->{dist} );
 
@@ -375,18 +383,41 @@ sub _definitions_in {
     my $definitions;
     my ( undef, $area ) = Perl::Critic::Distribution->root_of( $doc->filename() );
     if ( $area && $AREA_OF{$area} eq 'code' && ( my $dist = Perl::Critic::Distribution->for_file( $doc->filename(), cache => $self->{_cache}, cache_dir => $self->{_cache_dir} ) ) ) {
-        my %by_elem;
-        foreach my $def ( @{ _walk_document( $doc->ppi_document() )->{defs} } ) {
-            my ( $elem, @kind_and_key ) = @$def;
-            push @{ $by_elem{ Scalar::Util::refaddr($elem) } }, \@kind_and_key;
+        $definitions = { root => $dist->root(), dist => $dist };
+
+        # What the collector found in this very document, which the refresh
+        # already walked, by where each statement starts.
+        my $walk = $dist->collected_from( __PACKAGE__, $doc );
+        if ($walk) {
+            my %by_location;
+            foreach my $def ( @{ $walk->{defs} } ) {
+                my ( $kind, $key, $line, $column ) = @$def;
+                push @{ $by_location{"$line:$column"} }, [ $kind, $key ] if defined $column;
+            }
+            $definitions->{by_location} = \%by_location;
         }
-        $definitions = { root => $dist->root(), dist => $dist, by_elem => \%by_elem };
+        else {
+            my %by_elem;
+            foreach my $def ( @{ _walk_document( $doc->ppi_document() )->{defs} } ) {
+                my ( $elem, @kind_and_key ) = @$def;
+                push @{ $by_elem{ Scalar::Util::refaddr($elem) } }, \@kind_and_key;
+            }
+            $definitions->{by_elem} = \%by_elem;
+        }
     }
 
     # The document is held, not just its address, so the address cannot be
     # handed to the next document while we still think we know what is in it.
     $self->{_last} = { doc => $doc, definitions => $definitions };
     return $definitions;
+}
+
+# What a statement defines, as pairs of a kind and a key.
+sub _defined_by {
+    my ( $definitions, $elem ) = @_;
+    return $definitions->{by_elem}{ Scalar::Util::refaddr($elem) } if $definitions->{by_elem};
+    my $location = $elem->location() or return;
+    return $definitions->{by_location}{"$location->[0]:$location->[1]"};
 }
 
 sub _is_needed {
@@ -407,25 +438,32 @@ sub _is_needed {
 }
 
 # Every definition, export and use in the distribution.  A file's uses are
-# not resolved again while the file and the set of definitions are the ones
-# they were resolved against.
+# not resolved again while the file, and the definitions of each package that
+# its resolution looked in, are the ones they were resolved against.
 sub _build_index {
     my ($dist) = @_;
 
     my $walks = $dist->collected(__PACKAGE__);
-    my ( %defined, %exported );
+    my ( %defined, %exported, %in_package );
     foreach my $walk ( values %$walks ) {
-        $defined{$_}  = 1 for @{ $walk->{defs} };
+        foreach my $def ( @{ $walk->{defs} } ) {
+            my $key = $def->[1];
+            $defined{$key} = 1;
+            my $package = $key =~ m/\A[\$\@\%]?(.*)::/sx ? $1 : q{};
+            push @{ $in_package{$package} }, $key;
+        }
         $exported{$_} = 1 for @{ $walk->{exports} };
     }
 
     # Whether an unqualified bar() in package Baz means Baz::bar depends on
-    # whether some other file defines one.  So a file resolved against the
-    # same definitions keeps its answer, and every file is resolved again when
-    # the definitions change.
-    my $definitions = Digest::SHA::sha1_hex( join "\n", sort keys %defined );
-    my $kept        = $dist->stash(__PACKAGE__) // {};
-    my $held        = ( $kept->{definitions} // q{} ) eq $definitions && ref $kept->{resolved} eq 'HASH' ? $kept->{resolved} : {};
+    # whether some file defines one.  So a file keeps its resolved uses while
+    # each package that it looked in has the definitions that it had then.
+    my %digest;
+    foreach my $package ( keys %in_package ) {
+        $digest{$package} = Digest::SHA::sha1_hex( join "\n", sort @{ $in_package{$package} } );
+    }
+    my $kept = $dist->stash(__PACKAGE__) // {};
+    my $held = ref $kept->{resolved} eq 'HASH' ? $kept->{resolved} : {};
 
     my ( %used, %resolved );
     my $changed = 0;
@@ -433,14 +471,20 @@ sub _build_index {
         my $stamp = $dist->stamp_of($file);
         my $was   = $held->{$file};
 
-        if ( ref $was ne 'HASH' || ( $was->{stamp} // q{} ) ne $stamp || ref $was->{keys} ne 'ARRAY' ) {
-            my %keys;
+        my $same =
+             ref $was eq 'HASH'
+          && ( $was->{stamp} // q{} ) eq $stamp
+          && ref $was->{keys} eq 'ARRAY'
+          && ref $was->{packages} eq 'HASH'
+          && !List::Util::any { ( $digest{$_} // q{} ) ne $was->{packages}{$_} } keys %{ $was->{packages} };
+        if ( !$same ) {
+            my ( %keys, %asked );
             foreach my $use ( @{ $walks->{$file}{uses} } ) {
-                foreach my $key ( _resolve( \%defined, $use ) ) {
+                foreach my $key ( _resolve( \%defined, $use, \%asked ) ) {
                     $keys{$key} = 1;
                 }
             }
-            $was     = { stamp => $stamp, keys => [ sort keys %keys ] };
+            $was     = { stamp => $stamp, keys => [ sort keys %keys ], packages => { map { $_ => $digest{$_} // q{} } keys %asked } };
             $changed = 1;
         }
         $resolved{$file} = $was;
@@ -452,43 +496,53 @@ sub _build_index {
 
     # A file that is gone is a change too.
     $changed ||= grep { !$resolved{$_} } keys %$held;
-    $dist->keep( __PACKAGE__, { definitions => $definitions, resolved => \%resolved } ) if $changed;
+    $dist->keep( __PACKAGE__, { resolved => \%resolved } ) if $changed;
 
     return { exported => \%exported, used => \%used };
 }
 
 # What one file defines, exports and uses, as plain data that JSON can hold.
-# Perl::Critic::Distribution calls it, with the parsed file.
+# Perl::Critic::Distribution calls it, with the parsed file.  Each definition
+# is its kind, its key, and the line and column of its statement, by which
+# violates finds it in the same document.  A definition in code inside a
+# string is in a document of its own, so it has no place in the file.
 sub _parse {
     my ($ppi) = @_;
 
     my $found = _walk_document($ppi);
+    my @defs;
+    foreach my $def ( @{ $found->{defs} } ) {
+        my ( $elem, $kind, $key ) = @$def;
+        my $location = Scalar::Util::refaddr( $elem->top() ) == Scalar::Util::refaddr($ppi) ? $elem->location() : undef;
+        push @defs, [ $kind, $key, $location ? @$location[ 0, 1 ] : () ];
+    }
     return {
-        defs    => [ map { $_->[2] } @{ $found->{defs} } ],
+        defs    => \@defs,
         exports => $found->{exports},
         uses    => $found->{uses},
     };
 }
 
 # A use as the walk saw it -- sigil, name, package, enclosing sub, whether it
-# was a method call -- as the keys of whatever it could be a use of.
+# was a method call -- as the keys of whatever it could be a use of.  Each
+# package whose definitions decided the answer is noted in $asked.
 sub _resolve {
-    my ( $defined, $use ) = @_;
+    my ( $defined, $use, $asked ) = @_;
 
     my ( $sigil, $name, $pkg, $in_sub ) = @$use;
-    return _key_for( $defined, $use ) if $sigil ne '*';
+    return _key_for( $defined, $use, $asked ) if $sigil ne '*';
 
     # A glob is every variable of that name, and the sub.
     my @keys;
     foreach my $each ( q{}, qw{$ @ %} ) {
-        push @keys, _key_for( $defined, [ $each, $name, $pkg, $in_sub, 0 ] );
+        push @keys, _key_for( $defined, [ $each, $name, $pkg, $in_sub, 0 ], $asked );
     }
     return @keys;
 }
 
 # One use that is not a glob, as the key of what it could be a use of.
 sub _key_for {
-    my ( $defined, $use ) = @_;
+    my ( $defined, $use, $asked ) = @_;
 
     my ( $sigil, $name, $pkg, $in_sub, $method ) = @$use;
 
@@ -502,8 +556,11 @@ sub _key_for {
 
     # Unqualified and not defined in this package: a builtin, a lexical, or
     # somebody else's, and nothing of ours.
-    return if index( $name, '::' ) < 0 && !$defined->{$key};
-    return if defined $in_sub          && $key eq $in_sub;     # recursion is not a caller
+    if ( index( $name, '::' ) < 0 ) {
+        $asked->{$pkg} = 1 if $asked;
+        return             if !$defined->{$key};
+    }
+    return if defined $in_sub && $key eq $in_sub;    # recursion is not a caller
     return $key;
 }
 

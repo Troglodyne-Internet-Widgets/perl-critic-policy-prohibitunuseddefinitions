@@ -151,12 +151,19 @@ So what each file defines, exports and uses is kept on disk, by
 parses only the files that changed.  A new version of this policy, or an edit
 to it, parses every file again.
 
-Each file's uses are kept resolved, too, with a digest of every definition in
-the distribution when they were resolved.  An unqualified call means a sub in
-its own package only if some file defines one, so what a use means can change
-when another file changes.  While the definitions stay the same, an unchanged
-file keeps its resolved uses, and only the changed files are resolved.  When a
-definition is added, removed or renamed, every file is resolved again.
+Each file's uses are kept resolved, too.  An unqualified call means a sub in its
+own package only if some file defines one, so what a use means can change when
+another file changes.  So a file's resolved uses are kept with a digest of the
+definitions of each package that its unqualified uses looked in.  An unchanged
+file keeps its resolved uses while each of those packages has the same
+definitions.  When a definition in a package is added, removed or renamed, only
+the files that looked in that package are resolved again.
+
+An editor can give the document that it holds to
+["use\_document" in Perl::Critic::Distribution](https://metacpan.org/pod/Perl%3A%3ACritic%3A%3ADistribution#use_document).  Then the collector of this policy
+walks that document, and `violates` uses what the collector found, by the line
+and column of each statement.  If the document of a check is another one,
+`violates` walks that document itself.
 
 ## CAVEATS
 
@@ -245,9 +252,11 @@ Current Maintainers:
 
 - George S. Baugh <george@troglodyne.net>
 
-# CONTRIBUTOR
+# CONTRIBUTORS
 
-troglodyne-bot <morpheus@troglodyne.net>
+- troglodyne-bot <morpheus@troglodyne.net>
+- troglodyne-bot <troglodyne-bot@users.noreply.github.com>
+- troglodyne-robot <trogbot@troglodyne.net>
 
 # COPYRIGHT AND LICENSE
 
