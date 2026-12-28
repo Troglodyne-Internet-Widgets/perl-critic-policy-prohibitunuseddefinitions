@@ -4,7 +4,7 @@ Perl::Critic::Policy::ProhibitUnusedDefinitions - A sub nobody calls, or a globa
 
 # VERSION
 
-version 0.008
+version 0.009
 
 # Perl::Critic::Policy::ProhibitUnusedDefinitions
 
@@ -164,6 +164,11 @@ An editor can give the document that it holds to
 walks that document, and `violates` uses what the collector found, by the line
 and column of each statement.  If the document of a check is another one,
 `violates` walks that document itself.
+
+The resolved uses reach the disk also while an editor holds a document.  Each
+file's resolved uses carry the stamp of that file, and the stamp of a document
+matches no file on disk.  So the next process resolves again the uses of the
+file that the editor held, and of no other unchanged file.
 
 ## CAVEATS
 
