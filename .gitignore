@@ -11,3 +11,4 @@ blib/
 cover_db/
 .build
 Perl-Critic-Policy-ProhibitUnusedDefinitions-*
+.claude/worktrees/
