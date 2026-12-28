@@ -4,7 +4,7 @@ Perl::Critic::Policy::ProhibitUnusedDefinitions - A sub nobody calls, or a globa
 
 # VERSION
 
-version 0.007
+version 0.008
 
 # Perl::Critic::Policy::ProhibitUnusedDefinitions
 
@@ -29,7 +29,7 @@ policy that reads the distribution through the same library shares the parse.
 - `our` variables and `use constant` constants
 
     must be used at least once anywhere in `bin/`, `lib/`, `t/` or `xt/`.
-    A global the test suite sets to change the code's behaviour is doing its job.
+    A global the test suite sets to change the code's behavior is doing its job.
 
 Only definitions in files under `bin/` or `lib/` are reported.  A helper
 defined in a test is the test's business.
@@ -211,6 +211,12 @@ any time you are tempted to remove code flagged in classes by this policy.
 to the built-in lists.  `cache` and `cache_dir`, which control
 ["THE INDEX ON DISK"](#the-index-on-disk).
 
+Returns a list of HashRef, one for each parameter.
+
+```perl
+my @parameters = $policy->supported_parameters();
+```
+
 ### initialize\_if\_enabled
 
 Folds the built-in exemptions back into whatever was configured, so a user's
@@ -218,24 +224,55 @@ list adds to the defaults instead of replacing them.  Registers what this
 policy collects from each file with [Perl::Critic::Distribution](https://metacpan.org/pod/Perl%3A%3ACritic%3A%3ADistribution), so that it
 is collected in the same parse as what any other enabled policy needs.
 
+Returns Bool, what [Perl::Critic::Policy](https://metacpan.org/pod/Perl%3A%3ACritic%3A%3APolicy) returns: true to keep the policy.
+
+```perl
+my $enabled = $policy->initialize_if_enabled($config);
+```
+
 ### default\_severity
 
-SEVERITY\_LOW
+Low: a definition that nothing uses costs a reader, and breaks nothing.
+
+Returns Int, the severity.
+
+```perl
+my $severity = $policy->default_severity();
+```
 
 ### default\_themes
 
-maintenance
+`maintenance`.
+
+Returns a list of Str, the themes.
+
+```perl
+my @themes = $policy->default_themes();
+```
 
 ### applies\_to
 
-PPI::Statement::Sub, PPI::Statement::Variable and PPI::Statement::Include --
+PPI::Statement::Sub, PPI::Statement::Variable and PPI::Statement::Include,
 the three ways to define a sub, a global or a constant.
+
+Returns a list of Str, the classes of PPI element that ["violates"](#violates) gets.
+
+```perl
+my @classes = $policy->applies_to();
+```
 
 ### violates
 
-Standard [Perl::Critic::Policy](https://metacpan.org/pod/Perl%3A%3ACritic%3A%3APolicy) interface.  Returns one violation for each
-sub, global or constant the statement defines that nothing in the distribution
-uses, builds the distribution's index the first time it is needed.
+One violation for each sub, global or constant that the statement defines and
+that nothing in the distribution uses.  Builds the index of the distribution
+the first time that it is needed.
+
+Returns a list of Perl::Critic::Violation objects, which is empty when the
+statement defines nothing unused.
+
+```perl
+my @violations = $policy->violates( $elem, $doc );
+```
 
 # BUGS
 
@@ -268,8 +305,10 @@ in the Software without restriction, including without limitation the rights
 to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
+
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
+
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
